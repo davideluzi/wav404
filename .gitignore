@@ -16,3 +16,6 @@ coverage.*
 .DS_Store
 .idea/
 .vscode/
+
+# SD directory test
+/sd-test/
