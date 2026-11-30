@@ -40,10 +40,13 @@ func tileFor(c *sp404sx.Card, index int) tile {
 	return t
 }
 
-// findCards returns the candidates that contain an SP-404SX card.
+// findCards returns the candidates that contain an SP-404SX card, once each.
 func findCards(candidates []string) []string {
 	var cards []string
 	for _, root := range candidates {
+		if contains(cards, root) {
+			continue
+		}
 		if _, err := os.Stat(filepath.Join(root, "ROLAND", "SP-404SX", "SMPL", "PAD_INFO.BIN")); err == nil {
 			cards = append(cards, root)
 		}

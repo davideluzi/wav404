@@ -32,6 +32,11 @@ type gui struct {
 	picker   picker
 	sampleLoader
 
+	knownCards []string      // cards present at the last check
+	lostRoot   string        // the card removed while open, "" = none
+	busy       bool          // a background task is using the card
+	notice     dialog.Dialog // the last card notice, replaced by the next
+
 	tiles                          [sp404sx.PadsPerBank]*padTile
 	banks                          *bankSelector
 	cards                          *widget.Select
@@ -44,6 +49,7 @@ type gui struct {
 	// replaceable in tests
 	confirm func(title, message, action string, ok func())
 	runTask func(label string, task func(progressFunc) error, done func(error))
+	notify  func(title, message string)
 }
 
 func newGUI(w fyne.Window) *gui {
@@ -58,6 +64,13 @@ func newGUI(w fyne.Window) *gui {
 		}, w)
 	}
 	g.runTask = g.runInBackground
+	g.notify = func(title, message string) {
+		if g.notice != nil {
+			g.notice.Hide()
+		}
+		g.notice = dialog.NewInformation(title, message, w)
+		g.notice.Show()
+	}
 	g.initLoader()
 
 	for i := range g.tiles {
@@ -73,7 +86,7 @@ func newGUI(w fyne.Window) *gui {
 	})
 
 	g.cards = widget.NewSelect(nil, func(root string) {
-		if g.card == nil || g.card.Root != root {
+		if root != "" && (g.card == nil || g.card.Root != root) {
 			g.showError(g.openCard(root))
 		}
 	})
@@ -153,10 +166,8 @@ func (g *gui) content() fyne.CanvasObject {
 
 // scanCards looks for cards on the usual mount points and opens the first.
 func (g *gui) scanCards() {
-	found := findCards(mountPoints())
-	if g.card != nil && !contains(found, g.card.Root) {
-		found = append(found, g.card.Root) // keep a manually opened folder
-	}
+	found := findCards(append(mountPoints(), g.watchRoots()...))
+	g.knownCards = found
 	g.cards.SetOptions(found)
 	if g.card == nil && len(found) > 0 {
 		g.cards.SetSelected(found[0])
@@ -180,7 +191,7 @@ func (g *gui) openCard(root string) error {
 	g.stopPlayback()
 	g.invalidatePanel()
 	g.invalidateSamples()
-	g.card, g.selected = c, -1
+	g.card, g.selected, g.lostRoot = c, -1, ""
 	if !contains(g.cards.Options, root) {
 		g.cards.SetOptions(append(g.cards.Options, root))
 	}
@@ -319,12 +330,16 @@ func (g *gui) drop(pos fyne.Position, uris []fyne.URI) {
 
 // importInto imports path into pad, asking before replacing a sample.
 func (g *gui) importInto(pad int, path string) {
+	card := g.card
 	run := func() {
+		if g.card != card {
+			return // the card was removed while the question was open
+		}
 		g.stopPlayback()
 		g.runTask("Importing…", func(report progressFunc) error {
 			detail := sp404sx.PadName(pad) + " ← " + filepath.Base(path)
 			report(0, detail)
-			return g.card.ImportFileProgress(pad, path, func(done, total int64) {
+			return card.ImportFileProgress(pad, path, func(done, total int64) {
 				report(float64(done)/float64(max(total, 1)), detail)
 			})
 		}, func(err error) {
@@ -383,8 +398,11 @@ func (g *gui) clearSelected() {
 	if g.selected < 0 || g.card.Info.Pads[g.selected].Empty() {
 		return
 	}
-	pad := g.selected
+	pad, card := g.selected, g.card
 	g.confirm("Clear pad?", fmt.Sprintf("Delete the sample on pad %s from the card?", sp404sx.PadName(pad)), "Clear", func() {
+		if g.card != card {
+			return // the card was removed while the question was open
+		}
 		g.stopPlayback()
 		g.invalidatePanel()
 		g.invalidateSamples()
@@ -472,6 +490,7 @@ func (g *gui) runInBackground(label string, task func(progressFunc) error, done 
 	d := dialog.NewCustomWithoutButtons(label, body, g.win)
 	d.Resize(fyne.NewSize(420, d.MinSize().Height))
 	d.Show()
+	g.busy = true
 	report := func(fraction float64, text string) {
 		fyne.Do(func() {
 			if spinner.Visible() {
@@ -488,6 +507,7 @@ func (g *gui) runInBackground(label string, task func(progressFunc) error, done 
 	go func() {
 		err := task(report)
 		fyne.Do(func() {
+			g.busy = false
 			spinner.Stop()
 			d.Hide()
 			done(err)
