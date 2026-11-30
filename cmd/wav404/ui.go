@@ -36,6 +36,7 @@ type gui struct {
 	lostRoot   string        // the card removed while open, "" = none
 	busy       bool          // a background task is using the card
 	notice     dialog.Dialog // the last card notice, replaced by the next
+	dialogs    []*openDialog // open dialogs, the top one last
 
 	tiles                          [sp404sx.PadsPerBank]*padTile
 	banks                          *bankSelector
@@ -55,21 +56,14 @@ type gui struct {
 func newGUI(w fyne.Window) *gui {
 	g := &gui{win: w, selected: -1, playing: -1, dropPad: -1, player: &otoPlayer{},
 		picker: choosePicker(w, zenity.IsAvailable())}
-	// a custom dialog: no question-mark icon, and the button says what it does
-	g.confirm = func(title, message, action string, ok func()) {
-		dialog.ShowCustomConfirm(title, action, "Cancel", widget.NewLabel(message), func(yes bool) {
-			if yes {
-				ok()
-			}
-		}, w)
-	}
+	g.confirm = g.showConfirm
 	g.runTask = g.runInBackground
 	g.notify = func(title, message string) {
 		if g.notice != nil {
 			g.notice.Hide()
 		}
 		g.notice = dialog.NewInformation(title, message, w)
-		g.notice.Show()
+		g.showMessage(g.notice)
 	}
 	g.initLoader()
 
@@ -101,11 +95,7 @@ func newGUI(w fyne.Window) *gui {
 	g.playBtn.onTap = g.togglePlay
 	g.buildPanel()
 	w.SetOnDropped(g.drop)
-	w.Canvas().SetOnTypedKey(func(e *fyne.KeyEvent) {
-		if e.Name == fyne.KeySpace {
-			g.togglePlay()
-		}
-	})
+	w.Canvas().SetOnTypedKey(g.typedKey)
 	g.banks.SetSelected("A") // also runs the first refresh
 	return g
 }
@@ -489,7 +479,7 @@ func (g *gui) runInBackground(label string, task func(progressFunc) error, done 
 	body := container.NewVBox(detail, container.NewStack(spinner, bar))
 	d := dialog.NewCustomWithoutButtons(label, body, g.win)
 	d.Resize(fyne.NewSize(420, d.MinSize().Height))
-	d.Show()
+	g.showDialog(d, nil, nil) // no keys: the task cannot be stopped
 	g.busy = true
 	report := func(fraction float64, text string) {
 		fyne.Do(func() {
@@ -517,6 +507,6 @@ func (g *gui) runInBackground(label string, task func(progressFunc) error, done 
 
 func (g *gui) showError(err error) {
 	if err != nil {
-		dialog.ShowError(err, g.win)
+		g.showMessage(dialog.NewError(err, g.win))
 	}
 }
